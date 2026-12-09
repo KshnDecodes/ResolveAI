@@ -26,3 +26,121 @@ def get_order_status(customer_id: str, order_id: str):
         with conn.cursor() as cursor:
             cursor.execute(query, (customer_id, order_id))
             return cursor.fetchone()
+
+
+def _check_refund_eligibility(cursor, customer_id: str, order_id: str):
+
+    query = """
+        SELECT
+            o.order_status,
+            o.delivery_date,
+            CURRENT_DATE AS today,
+            r.refund_id
+        FROM orders o
+        LEFT JOIN refunds r
+            ON o.order_id = r.order_id
+        WHERE o.customer_id = %s
+        AND o.order_id = %s
+    """
+
+    cursor.execute(query, (customer_id, order_id))
+    order = cursor.fetchone()
+
+    if order is None:
+        return {
+            "eligible": False,
+            "message": "Order not found for this customer."
+        }
+
+    if order["order_status"].upper() != "DELIVERED":
+        return {
+            "eligible": False,
+            "message": "Order has not been delivered yet."
+        }
+
+    if order["delivery_date"] is None:
+        return {
+            "eligible": False,
+            "message": "Delivery date is unavailable."
+        }
+
+    days_since_delivery = (
+        order["today"] - order["delivery_date"]
+    ).days
+
+    if not 0 <= days_since_delivery <= 7:
+        return {
+            "eligible": False,
+            "message": "Order is outside the 7-day refund window."
+        }
+
+    if order["refund_id"] is not None:
+        return {
+            "eligible": False,
+            "message": "A refund request already exists."
+        }
+
+    return {
+        "eligible": True,
+        "message": "Order is eligible for a refund."
+    }
+
+
+def check_refund_eligibility(customer_id: str, order_id: str):
+
+    with get_connection() as conn:
+        with conn.cursor() as cursor:
+
+            return _check_refund_eligibility(
+                cursor, customer_id, order_id
+            )
+
+
+def create_refund_request(
+    customer_id: str,
+    order_id: str,
+    reason: str
+):
+
+    reason = reason.strip()
+
+    if not reason:
+        return {
+            "created": False,
+            "message": "Refund reason is required."
+        }
+
+    with get_connection() as conn:
+        with conn.cursor() as cursor:
+
+            eligibility = _check_refund_eligibility(
+                cursor, customer_id, order_id
+            )
+
+            if not eligibility["eligible"]:
+                return {
+                    "created": False,
+                    "message": eligibility["message"]
+                }
+
+            query = """
+                INSERT INTO refunds (order_id, reason)
+                VALUES (%s, %s)
+                ON CONFLICT (order_id) DO NOTHING
+                RETURNING refund_id, order_id, refund_status
+            """
+
+            cursor.execute(query, (order_id, reason))
+            refund = cursor.fetchone()
+
+            if refund is None:
+                return {
+                    "created": False,
+                    "message": "A refund request already exists."
+                }
+
+            return {
+                "created": True,
+                "message": "Refund request submitted for approval.",
+                "refund": refund
+            }

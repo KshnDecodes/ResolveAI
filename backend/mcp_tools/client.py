@@ -23,7 +23,7 @@ async def main():
             print("-", tool.name)
 
         result = await client.call_tool(
-            "get_order_status",
+            "check_refund_eligibility",
             {
                 "customer_id": "C001",
                 "order_id": "ORD1001"
