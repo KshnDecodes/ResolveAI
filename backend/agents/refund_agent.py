@@ -1,4 +1,3 @@
-
 import asyncio
 import os
 import sys
@@ -31,6 +30,9 @@ Responsibilities:
 - Explain refund rejection reasons.
 
 Rules:
+- Use earlier turns only to understand the latest message.
+- Ask which order the customer means if it is unclear.
+- Use tools to verify current facts, even if prior replies mention them.
 - Always use tools to check refund eligibility.
 - Never decide eligibility yourself.
 - Ask for the order ID if it is missing.
@@ -41,6 +43,8 @@ Rules:
 - Do not submit a request if the customer only asks
   about eligibility.
 - Never submit an ineligible refund request.
+- Do not reuse consent or reasons from another order.
+- If the customer declines submission, stop and do not retry.
 - Refund requests require human approval.
 - Never claim that a pending refund has been approved
   or completed.
@@ -52,8 +56,10 @@ Rules:
 
 async def run_refund_agent(
     query: str,
-    customer_id: str
+    customer_id: str,
+    history: list[dict[str, str]] | None = None
 ) -> str:
+    confirmed = None
 
     server = StdioServerParameters(
         command=sys.executable,
@@ -105,6 +111,21 @@ async def run_refund_agent(
             Requires an eligible order and a customer-provided
             refund reason. Does not execute the refund."""
 
+            # Ask once per turn, immediately before the write.
+            nonlocal confirmed
+            if confirmed is not None:
+                return "A submission was already attempted. Do not retry."
+
+            confirmed = False  # Block parallel submissions while waiting for input.
+            prompt = (
+                f"Submit refund request for {order_id!r}, reason {reason!r}? "
+                "Type YES to submit or anything else to cancel: "
+            )
+            choice = await asyncio.to_thread(input, prompt)
+            confirmed = choice.strip() == "YES"
+            if not confirmed:
+                return "Customer declined. No request submitted."
+
             return await call_mcp_tool(
                 "create_refund_request",
                 {
@@ -121,17 +142,20 @@ async def run_refund_agent(
                 check_refund_eligibility,
                 create_refund_request
             ],
-            system_prompt=SYSTEM_PROMPT
+            system_prompt=SYSTEM_PROMPT,
+            checkpointer=False  # Only the outer workflow saves history.
         )
 
+        messages = list(history or [])
+        messages.append({"role": "user", "content": query})
+
         response = await agent.ainvoke(
-            {
-                "messages": [
-                    {"role": "user", "content": query}
-                ]
-            },
+            {"messages": messages},
             config={"recursion_limit": 15}
         )
+
+        if confirmed is False:
+            return "Cancelled. No new refund request was submitted."
 
         return response["messages"][-1].text
 
