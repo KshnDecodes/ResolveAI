@@ -144,3 +144,50 @@ def create_refund_request(
                 "message": "Refund request submitted for approval.",
                 "refund": refund
             }
+
+
+# Staff only. The API must verify the staff role before calling these functions.
+# "complete" records a simulated payout.
+TRANSITIONS = {
+    "approve": ("PENDING", "APPROVED"),
+    "reject": ("PENDING", "REJECTED"),
+    "complete": ("APPROVED", "COMPLETED"),
+}
+
+
+def list_refunds():
+    """List refunds waiting for review or simulated completion."""
+    query = """
+        SELECT r.refund_id, r.order_id, o.customer_id, o.product_name,
+               o.amount, r.reason, r.refund_status
+        FROM refunds r
+        JOIN orders o ON o.order_id = r.order_id
+        WHERE r.refund_status IN ('PENDING', 'APPROVED')
+        ORDER BY r.refund_id
+    """
+
+    with get_connection() as conn:
+        return conn.execute(query).fetchall()
+
+
+def review_refund(refund_id: int, action: str):
+    """Return the updated row, or None for a missing ID or invalid state change."""
+    if action not in TRANSITIONS:
+        raise ValueError("Expected approve, reject or complete.")
+
+    current, target = TRANSITIONS[action]
+
+    # Checking the current status in the UPDATE also handles duplicate clicks.
+    query = """
+        UPDATE refunds
+        SET refund_status = %s,
+            reviewed_at = CASE
+                WHEN refund_status = 'PENDING' THEN CURRENT_TIMESTAMP
+                ELSE reviewed_at
+            END
+        WHERE refund_id = %s AND refund_status = %s
+        RETURNING refund_id, order_id, refund_status, reviewed_at
+    """
+
+    with get_connection() as conn:
+        return conn.execute(query, (target, refund_id, current)).fetchone()
