@@ -1,3 +1,4 @@
+from psycopg.types.json import Jsonb
 
 from database.connection import get_connection
 
@@ -191,3 +192,45 @@ def review_refund(refund_id: int, action: str):
 
     with get_connection() as conn:
         return conn.execute(query, (target, refund_id, current)).fetchone()
+
+
+def open_support_ticket(customer_id: str, thread_id: str, reason: str,
+                        summary: str, messages: list[dict]):
+    """Keep the opening summary and refresh the recent chat on a repeat request."""
+    query = """
+        INSERT INTO support_tickets (
+            customer_id, thread_id, reason, conversation_summary, recent_messages
+        )
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (customer_id, thread_id) WHERE ticket_status = 'OPEN'
+        DO UPDATE SET recent_messages = EXCLUDED.recent_messages
+        RETURNING ticket_id, ticket_status
+    """
+    with get_connection() as conn:
+        params = (customer_id, thread_id, reason, summary, Jsonb(messages))
+        return conn.execute(query, params).fetchone()
+
+
+# Staff inbox. Only authorized staff endpoints should expose these two functions.
+def list_support_tickets():
+    query = """
+        SELECT ticket_id, customer_id, reason, conversation_summary,
+               recent_messages, ticket_status, created_at
+        FROM support_tickets
+        WHERE ticket_status = 'OPEN'
+        ORDER BY created_at, ticket_id
+    """
+    with get_connection() as conn:
+        return conn.execute(query).fetchall()
+
+
+def resolve_support_ticket(ticket_id: int):
+    """Return None if the ticket is missing or already resolved."""
+    query = """
+        UPDATE support_tickets
+        SET ticket_status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP
+        WHERE ticket_id = %s AND ticket_status = 'OPEN'
+        RETURNING ticket_id, ticket_status, resolved_at
+    """
+    with get_connection() as conn:
+        return conn.execute(query, (ticket_id,)).fetchone()
