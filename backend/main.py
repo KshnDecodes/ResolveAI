@@ -8,8 +8,10 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from workflow import chat
+from staff_routes import router as staff_router
 
 app = FastAPI(title="ResolveAI", version="0.1.0")
+app.include_router(staff_router)
 DEMO_CUSTOMER = "C001"
 COOKIE = "resolveai_session"
 
